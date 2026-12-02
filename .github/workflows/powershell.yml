@@ -1,0 +1,66 @@
+name: PowerShell CI and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  syntax-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check PowerShell syntax
+        shell: pwsh
+        run: |
+          $scripts = @(Get-ChildItem -Path . -Recurse -File -Filter '*.ps1')
+          if ($scripts.Count -eq 0) {
+            throw 'No PowerShell scripts found.'
+          }
+
+          $failed = $false
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              $script.FullName, [ref]$tokens, [ref]$errors
+            )
+            if ($errors) {
+              $failed = $true
+              foreach ($errorDetail in $errors) {
+                Write-Host "$($script.Name):$($errorDetail.Extent.StartLineNumber): $($errorDetail.Message)"
+              }
+            } else {
+              Write-Host "Passed: $($script.Name)"
+            }
+          }
+
+          if ($failed) {
+            throw 'PowerShell syntax check failed.'
+          }
+
+  publish-release:
+    needs: syntax-check
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists."
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi
